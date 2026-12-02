@@ -116,7 +116,7 @@ class Repositorio:
             self.nube = False
         self._crear_tablas()
 
-    @staticmethod
+       @staticmethod
     def _conectar_mysql(url):
         import pymysql
         u = urlparse(url)
@@ -125,6 +125,11 @@ class Repositorio:
             user=unquote(u.username or ""), password=unquote(u.password or ""),
             database=u.path.lstrip("/"), charset="utf8mb4",
         )
+        ca = os.environ.get("DB_SSL_CA")
+        if ca:
+            opciones["ssl_ca"] = ca
+        else:
+            opciones["ssl"] = {'ssl': True} # Fuerza la conexión segura para Aiven
         return pymysql.connect(**opciones)
 
     def _ejecutar(self, sql, params=(), uno=False, todos=False, commit=True, insertar=False):
