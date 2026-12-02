@@ -100,6 +100,7 @@ class Salida(Movimiento):
 class Repositorio:
     def __init__(self):
         url = os.environ.get("DATABASE_URL")
+        self.error_conexion = None
         if url:
             try:
                 import pymysql
@@ -107,7 +108,7 @@ class Repositorio:
                 self.ph = "%s"
                 self.nube = True
             except Exception as e:
-                print(f"Error conectando a MySQL: {e}. Usando SQLite.")
+                self.error_conexion = str(e)
                 self.con = sqlite3.connect("inventario_local.db", check_same_thread=False)
                 self.ph = "?"
                 self.nube = False
@@ -126,11 +127,8 @@ class Repositorio:
             user=unquote(u.username or ""), password=unquote(u.password or ""),
             database=u.path.lstrip("/"), charset="utf8mb4",
         )
-        ca = os.environ.get("DB_SSL_CA")
-        if ca:
-            opciones["ssl_ca"] = ca
-        else:
-            opciones["ssl"] = {'ssl': True}
+        # Forzar SSL para Aiven
+        opciones["ssl"] = {'ssl': True}
         return pymysql.connect(**opciones)
 
     def _ejecutar(self, sql, params=(), uno=False, todos=False, commit=True, insertar=False):
@@ -234,14 +232,17 @@ def conectar_bd():
     inv = Inventario(repo)
     return repo, inv
 
-try:
-    repo, inv = conectar_bd()
-except Exception as e:
-    st.error(f"Error crítico al conectar a la base de datos: {e}")
-    st.stop()
+repo, inv = conectar_bd()
 
 st.sidebar.title("J & D TECHFYRE")
 st.sidebar.markdown("Sistema de Inventario")
+
+# --- INDICADOR DE CONEXIÓN ---
+if repo.nube:
+    st.sidebar.success("✅ Conectado a MySQL en la Nube (Aiven)")
+else:
+    st.sidebar.warning(f"⚠️ Usando SQLite Local. Error: {repo.error_conexion}")
+
 menu = st.sidebar.radio("Navegación", ["📊 Ver Inventario", "📥 Registrar Movimiento", "➕ Nuevo Producto"])
 
 if menu == "📊 Ver Inventario":
