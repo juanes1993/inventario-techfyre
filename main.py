@@ -10,7 +10,6 @@ import hmac
 import os
 import secrets
 import sqlite3
-import time
 from abc import ABC, abstractmethod
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -161,33 +160,30 @@ class Repositorio:
         opciones = dict(
             host=u.hostname, port=u.port or 3306,
             user=unquote(u.username or ""), password=unquote(u.password or ""),
-            database=u.path.lstrip("/"), charset="utf8mb4", connect_timeout=15,
+            database=u.path.lstrip("/"), charset="utf8mb4", connect_timeout=10,
         )
-        # Usar certificado CA de Aiven para SSL seguro
         if consulta.get("ssl") in ("true", "1") or "ssl-mode" in consulta:
-            opciones["ssl"] = {"ca": "ca.pem"}
+            opciones["ssl"] = {"check_hostname": False}
         return pymysql.connect(**opciones)
 
+    def _reconectar(self):
+        if self.nube:
+            try: self.con.ping(reconnect=True)
+            except Exception: self._forzar_conexion()
+
     def _forzar_conexion(self):
-        try:
-            if self.con: self.con.close()
+        try: self.con.close()
         except Exception: pass
         try:
             self.con = self._conectar_mysql(self._url)
             self.ph, self.nube = "%s", True
-            self.error_conexion = ""
         except Exception as e:
             self.con = sqlite3.connect("inventario_local.db", check_same_thread=False)
             self.ph, self.nube = "?", False
             self.error_conexion = str(e)
 
-    def ejecutar(self, sql: str, params: tuple = (), modo: str = "ninguno", intentos: int = 3):
-        if self.nube:
-            try:
-                self.con.ping(reconnect=True)
-            except Exception:
-                self._forzar_conexion()
-
+    def ejecutar(self, sql: str, params: tuple = (), modo: str = "ninguno", intentos: int = 2):
+        self._reconectar()
         cur = self.con.cursor()
         try:
             cur.execute(sql.replace("?", self.ph), params)
@@ -199,11 +195,10 @@ class Repositorio:
             if not self._tx: self.con.commit()
             return res
         except Exception as e:
-            if self.nube and intentos > 0:
-                time.sleep(2)
+            if self.nube and intentos > 0 and type(e).__name__ in ('InterfaceError', 'OperationalError'):
                 self._forzar_conexion()
                 return self.ejecutar(sql, params, modo, intentos - 1)
-            
+                
             if not self._tx:
                 try: self.con.rollback()
                 except Exception: pass
@@ -214,16 +209,13 @@ class Repositorio:
 
     @contextmanager
     def transaccion(self):
-        if self.nube:
-            try: self.con.ping(reconnect=True)
-            except Exception: self._forzar_conexion()
+        self._reconectar()
         self._tx = True
         try:
             yield
             self.con.commit()
         except Exception:
-            try: self.con.rollback()
-            except Exception: pass
+            self.con.rollback()
             raise
         finally:
             self._tx = False
@@ -476,7 +468,7 @@ div[data-testid="stMetric"] { background: rgba(128,128,128,0.08); border: 1px so
 </style>
 """, unsafe_allow_html=True)
 
-@st.cache_resource(ttl=600)
+# Quitamos el @st.cache_resource para evitar errores de caché
 def iniciar_sistema():
     repo = Repositorio(os.environ.get("DATABASE_URL"))
     servicio = InventarioService(repo)
@@ -583,4 +575,238 @@ def vista_catalogo(usuario: dict):
             texto = f1.text_input("🔎 Buscar equipo o material", placeholder="Ej: cable, router…")
             solo_alertas = f2.checkbox("Solo stock bajo")
             if texto: df = df[df["Equipo / Material"].str.contains(texto, case=False, na=False)]
-            if solo_alertas: df
+            if solo_alertas: df = df[df["Estado"].str.contains("Reponer")]
+            
+            st.dataframe(df.style.map(estilo_estado, subset=["Estado"]), hide_index=True, column_config={"Precio (S/)": st.column_config.NumberColumn(format="S/ %.2f")}, **FULL)
+            st.download_button("📥 Descargar reporte (CSV para Excel)", data=df.to_csv(index=False).encode("utf-8-sig"), file_name=f"inventario_{ahora():%Y%m%d}.csv", mime="text/csv")
+
+            if es_admin:
+                st.divider()
+                with st.expander("✏️ Editar o Eliminar un Producto (Si te equivocaste)"):
+                    opciones_prod = {f"#{p.id} - {p.nombre}": p for p in productos}
+                    seleccion = st.selectbox("Selecciona el producto a modificar", list(opciones_prod.keys()))
+                    p_sel = opciones_prod[seleccion]
+                    
+                    with st.form("form_editar"):
+                        col1, col2 = st.columns(2)
+                        nuevo_nombre = col1.text_input("Nombre", value=p_sel.nombre)
+                        nuevo_precio = col2.number_input("Precio (S/)", value=p_sel.precio, min_value=0.0, step=0.5)
+                        nuevo_minimo = col1.number_input("Stock Mínimo", value=p_sel.stock_minimo, min_value=0)
+                        
+                        idx_unidad = UNIDADES.index(p_sel.unidad) if p_sel.unidad in UNIDADES else 0
+                        nueva_unidad = col2.selectbox("Unidad", UNIDADES, index=idx_unidad)
+                        
+                        cat_op = {"Sin categoría": None, **{c[1]: c[0] for c in service.listar_categorias()}}
+                        prov_op = {"Sin proveedor": None, **{p[1]: p[0] for p in service.listar_proveedores()}}
+                        
+                        idx_cat = list(cat_op.values()).index(p_sel.categoria_id) if p_sel.categoria_id in cat_op.values() else 0
+                        idx_prov = list(prov_op.values()).index(p_sel.proveedor_id) if p_sel.proveedor_id in prov_op.values() else 0
+                        
+                        nueva_cat = col1.selectbox("Categoría", list(cat_op.keys()), index=idx_cat)
+                        nuevo_prov = col2.selectbox("Proveedor", list(prov_op.keys()), index=idx_prov)
+
+                        col_btn1, col_btn2 = st.columns(2)
+                        guardar = col_btn1.form_submit_button("💾 Guardar Cambios", type="primary", **FULL)
+                        borrar = col_btn2.form_submit_button("🗑️ Eliminar Producto", **FULL)
+                        
+                        if guardar:
+                            exito, _ = ejecutar_seguro(service.editar_producto, usuario, p_sel.id, nuevo_nombre, nuevo_precio, nuevo_minimo, nueva_unidad, cat_op[nueva_cat], prov_op[nuevo_prov])
+                            if exito:
+                                st.success("Producto actualizado correctamente.")
+                                st.rerun()
+                        
+                        if borrar:
+                            exito, _ = ejecutar_seguro(service.eliminar_producto, usuario, p_sel.id)
+                            if exito:
+                                st.success("Producto eliminado.")
+                                st.rerun()
+
+    if es_admin:
+        with tabs[1]:
+            cat_op = {"Sin categoría": None, **{c[1]: c[0] for c in service.listar_categorias()}}
+            prov_op = {"Sin proveedor": None, **{p[1]: p[0] for p in service.listar_proveedores()}}
+            with st.form("form_producto", clear_on_submit=True):
+                c1, c2 = st.columns(2)
+                nombre = c1.text_input("Nombre del equipo / material", placeholder="Ej: Router TP-Link")
+                precio = c2.number_input("Precio (S/)", min_value=0.0, step=0.5, format="%.2f")
+                stock = c1.number_input("Stock inicial", min_value=0, step=1)
+                minimo = c2.number_input("Stock mínimo", min_value=0, value=5, step=1)
+                unidad = c1.selectbox("Unidad de medida", UNIDADES)
+                cat = c2.selectbox("Categoría", list(cat_op))
+                prov = c1.selectbox("Proveedor", list(prov_op))
+                if st.form_submit_button("Guardar producto", type="primary", **FULL):
+                    exito, p = ejecutar_seguro(service.crear_producto, usuario, nombre, precio, stock, minimo, unidad, cat_op[cat], prov_op[prov])
+                    if exito: st.toast("Producto registrado", icon="📦"); st.success(f"Producto '{p.nombre}' registrado (ID {p.id}).")
+
+        with tabs[2]:
+            st.subheader("🏭 Gestión de Proveedores")
+            provs = service.listar_proveedores()
+            if provs:
+                df_provs = pd.DataFrame(provs, columns=["ID", "Nombre del Proveedor", "Teléfono"])
+                st.dataframe(df_provs, hide_index=True, **FULL)
+            else:
+                st.info("No hay proveedores registrados.")
+            
+            with st.expander("➕ Agregar / Editar / Eliminar Proveedor"):
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    st.markdown("**Nuevo Proveedor**")
+                    with st.form("form_nuevo_prov", clear_on_submit=True):
+                        n_prov = st.text_input("Nombre")
+                        t_prov = st.text_input("Teléfono")
+                        if st.form_submit_button("Agregar Proveedor", **FULL):
+                            exito, _ = ejecutar_seguro(service.crear_proveedor, usuario, n_prov, t_prov)
+                            if exito:
+                                st.toast("Proveedor agregado", icon="✅")
+                                st.rerun()
+                
+                with col_b:
+                    st.markdown("**Modificar Proveedor Existente**")
+                    if provs:
+                        op_provs = {f"#{p[0]} - {p[1]}": p for p in provs}
+                        sel_prov = st.selectbox("Seleccionar Proveedor", list(op_provs.keys()))
+                        p_sel_prov = op_provs[sel_prov]
+                        
+                        with st.form("form_edit_prov"):
+                            n_edit_prov = st.text_input("Nombre", value=p_sel_prov[1])
+                            t_edit_prov = st.text_input("Teléfono", value=p_sel_prov[2] or "")
+                            
+                            c_btn1, c_btn2 = st.columns(2)
+                            if c_btn1.form_submit_button("💾 Guardar", **FULL):
+                                exito, _ = ejecutar_seguro(service.editar_proveedor, usuario, p_sel_prov[0], n_edit_prov, t_edit_prov)
+                                if exito: st.toast("Proveedor actualizado", icon="✅"); st.rerun()
+                            if c_btn2.form_submit_button("🗑️ Eliminar", **FULL):
+                                exito, _ = ejecutar_seguro(service.eliminar_proveedor, usuario, p_sel_prov[0])
+                                if exito: st.toast("Proveedor eliminado", icon="🗑️"); st.rerun()
+
+            st.divider()
+            
+            st.subheader("🏷️ Gestión de Categorías")
+            cats = service.listar_categorias()
+            if cats:
+                df_cats = pd.DataFrame(cats, columns=["ID", "Nombre de la Categoría"])
+                st.dataframe(df_cats, hide_index=True, **FULL)
+            else:
+                st.info("No hay categorías registradas.")
+
+            with st.expander("➕ Agregar / Editar / Eliminar Categoría"):
+                col_c, col_d = st.columns(2)
+                with col_c:
+                    st.markdown("**Nueva Categoría**")
+                    with st.form("form_nueva_cat", clear_on_submit=True):
+                        n_cat = st.text_input("Nombre de la categoría")
+                        if st.form_submit_button("Agregar Categoría", **FULL):
+                            exito, _ = ejecutar_seguro(service.crear_categoria, usuario, n_cat)
+                            if exito:
+                                st.toast("Categoría agregada", icon="✅")
+                                st.rerun()
+                                
+                with col_d:
+                    st.markdown("**Modificar Categoría Existente**")
+                    if cats:
+                        op_cats = {f"#{c[0]} - {c[1]}": c for c in cats}
+                        sel_cat = st.selectbox("Seleccionar Categoría", list(op_cats.keys()))
+                        c_sel = op_cats[sel_cat]
+                        
+                        with st.form("form_edit_cat"):
+                            n_edit_cat = st.text_input("Nombre", value=c_sel[1])
+                            
+                            c_btn3, c_btn4 = st.columns(2)
+                            if c_btn3.form_submit_button("💾 Guardar", **FULL):
+                                exito, _ = ejecutar_seguro(service.editar_categoria, usuario, c_sel[0], n_edit_cat)
+                                if exito: st.toast("Categoría actualizada", icon="✅"); st.rerun()
+                            if c_btn4.form_submit_button("🗑️ Eliminar", **FULL):
+                                exito, _ = ejecutar_seguro(service.eliminar_categoria, usuario, c_sel[0])
+                                if exito: st.toast("Categoría eliminada", icon="🗑️"); st.rerun()
+
+def vista_movimientos(usuario: dict):
+    st.title("Registro de entradas y salidas")
+    productos = service.listar_productos()
+    if not productos: st.warning("No hay equipos registrados todavía."); return
+    opciones = {f"#{p.id} · {p.nombre} (stock: {p.stock} {p.unidad})": p.id for p in productos}
+    es_admin = usuario["rol"] == ADMIN
+    if not es_admin: st.info("Tu rol (Técnico) permite registrar salidas de material.")
+    def formulario(tipo: str, icono: str, etiqueta_ref: str):
+        with st.form(f"form_{tipo}", clear_on_submit=True):
+            producto = st.selectbox("Equipo / material", list(opciones), key=f"prod_{tipo}")
+            cantidad = st.number_input("Cantidad", min_value=1, step=1, key=f"cant_{tipo}")
+            motivo = st.text_input("Motivo", placeholder="Ej: Instalación a cliente", key=f"mot_{tipo}")
+            referencia = st.text_input(etiqueta_ref, key=f"ref_{tipo}")
+            if st.form_submit_button(f"{icono} Registrar {tipo.lower()}", type="primary", **FULL):
+                exito, resultado = ejecutar_seguro(service.registrar_movimiento, usuario, opciones[producto], tipo, cantidad, motivo, referencia)
+                if exito:
+                    mov, alerta = resultado
+                    st.toast(f"{tipo.capitalize()} registrada", icon="✅")
+                    st.success(f"{tipo.capitalize()} registrada. Nuevo stock de '{mov.producto.nombre}': **{mov.producto.stock} {mov.producto.unidad}**")
+                    if alerta: st.error("⚠️ ¡ALERTA! Stock en o por debajo del mínimo. Se recomienda reponer.")
+    if es_admin:
+        t_in, t_out = st.tabs(["📥 Entradas (compras)", "📤 Salidas (instalación / venta)"])
+        with t_in: formulario("ENTRADA", "📥", "Factura o proveedor (opcional)")
+        with t_out: formulario("SALIDA", "📤", "Cliente u orden de servicio (obligatorio)")
+    else: formulario("SALIDA", "📤", "Cliente u orden de servicio (obligatorio)")
+
+def vista_historial(usuario: dict):
+    st.title("Historial de movimientos")
+    filas = service.historial(500)
+    if not filas: st.info("Aún no hay movimientos registrados."); return
+    df = pd.DataFrame(filas, columns=["Fecha", "Producto", "Tipo", "Cantidad", "Motivo", "Cliente / Orden", "Registró"])
+    tipo = st.radio("Mostrar", ["Todos", "ENTRADA", "SALIDA"], horizontal=True)
+    if tipo != "Todos": df = df[df["Tipo"] == tipo]
+    st.dataframe(df, hide_index=True, **FULL)
+    st.download_button("📥 Descargar historial (CSV)", data=df.to_csv(index=False).encode("utf-8-sig"), file_name=f"historial_{ahora():%Y%m%d}.csv", mime="text/csv")
+
+def vista_cuenta(usuario: dict):
+    st.title("Mi cuenta")
+    es_admin = usuario["rol"] == ADMIN
+    tabs = st.tabs(["🔑 Cambiar contraseña"] + (["👥 Usuarios"] if es_admin else []))
+    with tabs[0]:
+        with st.form("form_clave", clear_on_submit=True):
+            actual = st.text_input("Contraseña actual", type="password")
+            nueva = st.text_input("Nueva contraseña (mínimo 8 caracteres)", type="password")
+            if st.form_submit_button("Actualizar contraseña", type="primary", **FULL):
+                exito, _ = ejecutar_seguro(service.cambiar_password, usuario, actual, nueva)
+                if exito: st.success("Contraseña actualizada.")
+    if es_admin:
+        with tabs[1]:
+            st.dataframe(pd.DataFrame(service.listar_usuarios(), columns=["ID", "Usuario", "Rol"]), hide_index=True, **FULL)
+            with st.form("form_usuario", clear_on_submit=True):
+                c1, c2, c3 = st.columns(3)
+                nombre = c1.text_input("Usuario nuevo")
+                clave = c2.text_input("Contraseña", type="password")
+                rol = c3.selectbox("Rol", ROLES)
+                if st.form_submit_button("Crear usuario", type="primary", **FULL):
+                    exito, _ = ejecutar_seguro(service.crear_usuario, usuario, nombre, clave, rol)
+                    if exito: st.success("Usuario creado.")
+
+if not st.session_state.auth:
+    pantalla_login()
+    st.stop()
+
+usuario = st.session_state.user
+VISTAS = {
+    "📊 Dashboard": vista_dashboard,
+    "📦 Catálogo": vista_catalogo,
+    "🔄 Movimientos": vista_movimientos,
+    "📜 Historial": vista_historial,
+    "⚙️ Mi cuenta": vista_cuenta,
+}
+
+with st.sidebar:
+    st.markdown("## 📦 J & D TECHFYRE")
+    st.markdown(f"👤 **{usuario['username'].title()}**")
+    st.caption(f"Rol: {usuario['rol']}")
+    st.divider()
+    opciones_menu = list(VISTAS)
+    if st.session_state.menu not in opciones_menu: st.session_state.menu = opciones_menu[0]
+    st.session_state.menu = st.radio("Navegación", opciones_menu, index=opciones_menu.index(st.session_state.menu))
+    st.divider()
+    if repo.nube: st.success("☁️ Conectado a MySQL en la nube")
+    else:
+        st.warning("⚠️ Base de datos local (SQLite)")
+        if repo.error_conexion: st.caption(f"Motivo: {repo.error_conexion[:120]}")
+    if usuario["rol"] == ADMIN and service.admin_usa_clave_por_defecto(): st.error("🔒 Cambia la contraseña por defecto en «Mi cuenta».")
+    if st.button("Cerrar sesión", **FULL):
+        st.session_state.update(auth=False, user=None)
+        st.rerun()
+
+VISTAS[st.session_state.menu](usuario)
