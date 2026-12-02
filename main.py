@@ -230,7 +230,6 @@ class Repositorio:
             FOREIGN KEY (producto_id) REFERENCES producto(id),
             FOREIGN KEY (usuario_id) REFERENCES usuario(id))""")
 
-    # ---- usuarios ----
     def obtener_usuario(self, username: str):
         return self.ejecutar("SELECT id, username, password_hash, rol FROM usuario WHERE username = ?", (username,), "uno")
     def listar_usuarios(self):
@@ -240,7 +239,6 @@ class Repositorio:
     def actualizar_password(self, id_usuario: int, password_hash: str):
         self.ejecutar("UPDATE usuario SET password_hash = ? WHERE id = ?", (password_hash, id_usuario))
 
-    # ---- categorías y proveedores ----
     def guardar_categoria(self, c: Categoria) -> Categoria:
         c.id = self.ejecutar("INSERT INTO categoria (nombre) VALUES (?)", (c.nombre,), "insertar")
         return c
@@ -252,7 +250,6 @@ class Repositorio:
     def listar_proveedores(self):
         return self.ejecutar("SELECT id, nombre, telefono FROM proveedor ORDER BY nombre", modo="todos")
 
-    # ---- productos ----
     _COLS_PRODUCTO = "id, nombre, precio, stock, stock_minimo, unidad, categoria_id, proveedor_id"
     @staticmethod
     def _a_producto(f) -> Producto:
@@ -271,7 +268,6 @@ class Repositorio:
     def actualizar_stock(self, id_producto: int, nuevo: int, anterior: int) -> int:
         return self.ejecutar("UPDATE producto SET stock = ? WHERE id = ? AND stock = ?", (nuevo, id_producto, anterior), "filas")
 
-    # ---- movimientos ----
     def guardar_movimiento(self, m: Movimiento) -> Movimiento:
         m.id = self.ejecutar(
             "INSERT INTO movimiento (producto_id, usuario_id, tipo, cantidad, motivo, referencia, fecha) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -304,7 +300,6 @@ class InventarioService:
         if not admin_user:
             self.repo.guardar_usuario("admin", hash_password(clave_admin or self.CLAVE_ADMIN_DEFECTO), ADMIN)
         elif "$" not in admin_user[2]:
-            # Si el usuario ya existía con contraseña antigua, la actualizamos
             self.repo.actualizar_password(admin_user[0], hash_password(clave_admin or self.CLAVE_ADMIN_DEFECTO))
             
         tecnico_user = self.repo.obtener_usuario("tecnico")
@@ -395,7 +390,9 @@ class InventarioService:
 # =============================================================================
 # 4. INTERFAZ WEB (Streamlit)
 # =============================================================================
-st.set_page_config(page_title="TechFyre | Inventario", page_icon="📦", layout="wide")
+
+# AQUÍ ESTÁ LA MAGIA: initial_sidebar_state="expanded" fuerza el menú abierto
+st.set_page_config(page_title="TechFyre | Inventario", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
 
 def _version_streamlit() -> tuple:
     try: return tuple(int(x) for x in st.__version__.split(".")[:2])
@@ -407,7 +404,8 @@ st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
 html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
-#MainMenu, footer, [data-testid="stToolbar"] { visibility: hidden; }
+/* Ocultamos solo el footer y menú, pero dejamos visible la flechita del menú lateral */
+#MainMenu, footer { visibility: hidden; }
 div[data-testid="stMetric"] { background: rgba(128,128,128,0.08); border: 1px solid rgba(128,128,128,0.25); padding: 16px 20px; border-radius: 12px; }
 .stButton>button[kind="primary"], .stFormSubmitButton>button[kind="primaryFormSubmit"] { background: linear-gradient(135deg, #89B4FA 0%, #B4BEFE 100%); color: #11111B; font-weight: 600; border: none; border-radius: 8px; }
 </style>
