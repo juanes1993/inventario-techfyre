@@ -1,6 +1,6 @@
 """
 =============================================================================
-SISTEMA DE INVENTARIO ENTERPRISE V2 - J & D TECHFYRE S.A.C.
+SISTEMA DE INVENTARIO ENTERPRISE V3 - J & D TECHFYRE S.A.C.
 Módulo: Interfaz Gráfica Segura (Streamlit) + Arquitectura de Software Avanzada
 =============================================================================
 """
@@ -8,7 +8,6 @@ Módulo: Interfaz Gráfica Segura (Streamlit) + Arquitectura de Software Avanzad
 import os
 import sqlite3
 import hashlib
-import io
 from urllib.parse import urlparse, unquote
 from abc import ABC, abstractmethod
 from datetime import datetime
@@ -206,9 +205,12 @@ def init_system():
 
 service, repo = init_system()
 
+# --- INICIALIZACIÓN SEGURA DEL ESTADO ---
 if "auth" not in st.session_state:
     st.session_state.auth = False
+if "user" not in st.session_state:
     st.session_state.user = None
+if "menu" not in st.session_state:
     st.session_state.menu = "📊 Dashboard"
 
 # --- PANTALLA DE LOGIN ---
@@ -239,8 +241,12 @@ with st.sidebar:
     st.caption(f"Rol: {st.session_state.user['rol']}")
     st.markdown("---")
     
-    # Navegación controlada por estado para permitir botones
     opciones_menu = ["📊 Dashboard", "📦 Catálogo", "🔄 Movimientos", "📜 Historial"]
+    
+    # PROTECCIÓN CONTRA EL ERROR KeyError
+    if st.session_state.menu not in opciones_menu:
+        st.session_state.menu = "📊 Dashboard"
+        
     menu_seleccionado = st.radio("Navegación", opciones_menu, index=opciones_menu.index(st.session_state.menu))
     st.session_state.menu = menu_seleccionado
     
@@ -257,14 +263,13 @@ with st.sidebar:
 if st.session_state.menu == "📊 Dashboard":
     st.title("Panel Ejecutivo")
     
-    # BOTÓN DE ACCIÓN RÁPIDA (Solución al problema)
     col_t1, col_t2 = st.columns([3, 1])
     with col_t1:
         st.markdown("Métricas en tiempo real del estado de la empresa.")
     with col_t2:
         if st.button("➕ Agregar Producto", use_container_width=True, type="primary"):
             st.session_state.menu = "📦 Catálogo"
-            st.rerun() # Redirige automáticamente a la pestaña de catálogo
+            st.rerun()
             
     st.markdown("---")
     
@@ -328,7 +333,7 @@ elif st.session_state.menu == "📦 Catálogo":
                         service.crear_producto(nom, pre, stk, mini)
                         st.toast("Producto registrado", icon="📦")
                         st.success("Producto añadido correctamente. Ya puedes verlo en 'Ver Inventario'.")
-                        st.session_state.menu = "📦 Catálogo" # Mantener en la misma vista
+                        st.session_state.menu = "📦 Catálogo"
                         st.rerun()
                     except Exception as e:
                         st.error(f"Error: {e}")
