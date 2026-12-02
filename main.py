@@ -3,11 +3,6 @@
 SISTEMA DE CONTROL DE INVENTARIO - J & D TECHFYRE S.A.C.
 Python (POO) + Streamlit + MySQL en la nube (SQLite como respaldo)
 =============================================================================
-Arquitectura en 4 capas:
-  1. Dominio       -> clases con las reglas del negocio (POO)
-  2. Persistencia  -> Repositorio: ÚNICO lugar donde existe SQL
-  3. Servicios     -> casos de uso, permisos por rol y transacciones
-  4. Interfaz web  -> Streamlit
 """
 
 import hashlib
@@ -28,22 +23,15 @@ TECNICO = "Técnico"
 ROLES = (ADMIN, TECNICO)
 UNIDADES = ["und", "m", "rollo", "caja"]
 
-# Perú no usa horario de verano (UTC-5 todo el año). Streamlit Cloud corre en UTC.
 ZONA_PERU = timezone(timedelta(hours=-5))
-
 
 def ahora() -> datetime:
     return datetime.now(ZONA_PERU).replace(tzinfo=None, microsecond=0)
 
-
-# =============================================================================
-# SEGURIDAD: contraseñas con sal + PBKDF2
-# =============================================================================
 def hash_password(password: str, sal: str = None) -> str:
     sal = sal or secrets.token_hex(16)
     derivado = hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(sal), 200_000)
     return f"{sal}${derivado.hex()}"
-
 
 def verificar_password(password: str, guardado: str) -> bool:
     try:
@@ -51,7 +39,6 @@ def verificar_password(password: str, guardado: str) -> bool:
     except ValueError:
         return False
     return hmac.compare_digest(hash_password(password, sal), guardado)
-
 
 # =============================================================================
 # 1. CAPA DE DOMINIO (POO)
@@ -88,7 +75,7 @@ class Producto:
         self.id = id
         self.nombre = nombre
         self.precio = float(precio)
-        self.__stock = int(stock)  # ENCAPSULAMIENTO
+        self.__stock = int(stock)
         self.stock_minimo = int(stock_minimo)
         self.unidad = (unidad or "und").strip()
         self.categoria_id = categoria_id
@@ -148,11 +135,13 @@ class Salida(Movimiento):
 # =============================================================================
 class Repositorio:
     def __init__(self, url: str = None, ruta_sqlite: str = "inventario_local.db"):
+        self._url = url
         self.nube = False
         self.ph = "?"
         self._tx = False
         self.con = None
         self.error_conexion = "" if url else "Variable DATABASE_URL no configurada."
+        
         if url:
             try:
                 self.con = self._conectar_mysql(url)
@@ -178,10 +167,22 @@ class Repositorio:
         return pymysql.connect(**opciones)
 
     def _reconectar(self):
-        if self.nube and not self._tx:
-            self.con.ping(reconnect=True)
+        if self.nube:
+            try: self.con.ping(reconnect=True)
+            except Exception: self._forzar_conexion()
 
-    def ejecutar(self, sql: str, params: tuple = (), modo: str = "ninguno"):
+    def _forzar_conexion(self):
+        try: self.con.close()
+        except Exception: pass
+        try:
+            self.con = self._conectar_mysql(self._url)
+            self.ph, self.nube = "%s", True
+        except Exception as e:
+            self.con = sqlite3.connect("inventario_local.db", check_same_thread=False)
+            self.ph, self.nube = "?", False
+            self.error_conexion = str(e)
+
+    def ejecutar(self, sql: str, params: tuple = (), modo: str = "ninguno", intentos: int = 2):
         self._reconectar()
         cur = self.con.cursor()
         try:
@@ -193,11 +194,18 @@ class Repositorio:
             else: res = None
             if not self._tx: self.con.commit()
             return res
-        except Exception:
-            if not self._tx: self.con.rollback()
+        except Exception as e:
+            if self.nube and intentos > 0 and type(e).__name__ in ('InterfaceError', 'OperationalError'):
+                self._forzar_conexion()
+                return self.ejecutar(sql, params, modo, intentos - 1)
+                
+            if not self._tx:
+                try: self.con.rollback()
+                except Exception: pass
             raise
         finally:
-            cur.close()
+            try: cur.close()
+            except Exception: pass
 
     @contextmanager
     def transaccion(self):
@@ -230,6 +238,7 @@ class Repositorio:
             FOREIGN KEY (producto_id) REFERENCES producto(id),
             FOREIGN KEY (usuario_id) REFERENCES usuario(id))""")
 
+    # --- Usuarios ---
     def obtener_usuario(self, username: str):
         return self.ejecutar("SELECT id, username, password_hash, rol FROM usuario WHERE username = ?", (username,), "uno")
     def listar_usuarios(self):
@@ -239,17 +248,33 @@ class Repositorio:
     def actualizar_password(self, id_usuario: int, password_hash: str):
         self.ejecutar("UPDATE usuario SET password_hash = ? WHERE id = ?", (password_hash, id_usuario))
 
+    # --- Categorías ---
     def guardar_categoria(self, c: Categoria) -> Categoria:
         c.id = self.ejecutar("INSERT INTO categoria (nombre) VALUES (?)", (c.nombre,), "insertar")
         return c
     def listar_categorias(self):
         return self.ejecutar("SELECT id, nombre FROM categoria ORDER BY nombre", modo="todos")
+    def actualizar_categoria(self, c: Categoria):
+        self.ejecutar("UPDATE categoria SET nombre = ? WHERE id = ?", (c.nombre, c.id), "commit")
+    def eliminar_categoria(self, id_cat: int):
+        usado = self.ejecutar("SELECT id FROM producto WHERE categoria_id = ?", (id_cat,), "uno")
+        if usado: raise ConflictoError("No puedes eliminar esta categoría porque hay productos asignados a ella.")
+        self.ejecutar("DELETE FROM categoria WHERE id = ?", (id_cat,), "commit")
+
+    # --- Proveedores ---
     def guardar_proveedor(self, p: Proveedor) -> Proveedor:
         p.id = self.ejecutar("INSERT INTO proveedor (nombre, telefono) VALUES (?, ?)", (p.nombre, p.telefono), "insertar")
         return p
     def listar_proveedores(self):
         return self.ejecutar("SELECT id, nombre, telefono FROM proveedor ORDER BY nombre", modo="todos")
+    def actualizar_proveedor(self, p: Proveedor):
+        self.ejecutar("UPDATE proveedor SET nombre = ?, telefono = ? WHERE id = ?", (p.nombre, p.telefono, p.id), "commit")
+    def eliminar_proveedor(self, id_prov: int):
+        usado = self.ejecutar("SELECT id FROM producto WHERE proveedor_id = ?", (id_prov,), "uno")
+        if usado: raise ConflictoError("No puedes eliminar este proveedor porque hay productos asignados a él.")
+        self.ejecutar("DELETE FROM proveedor WHERE id = ?", (id_prov,), "commit")
 
+    # --- Productos ---
     _COLS_PRODUCTO = "id, nombre, precio, stock, stock_minimo, unidad, categoria_id, proveedor_id"
     @staticmethod
     def _a_producto(f) -> Producto:
@@ -267,7 +292,16 @@ class Repositorio:
         return [self._a_producto(f) for f in filas]
     def actualizar_stock(self, id_producto: int, nuevo: int, anterior: int) -> int:
         return self.ejecutar("UPDATE producto SET stock = ? WHERE id = ? AND stock = ?", (nuevo, id_producto, anterior), "filas")
+    def actualizar_producto(self, p: Producto):
+        self.ejecutar(
+            "UPDATE producto SET nombre = ?, precio = ?, stock_minimo = ?, unidad = ?, categoria_id = ?, proveedor_id = ? WHERE id = ?",
+            (p.nombre, p.precio, p.stock_minimo, p.unidad, p.categoria_id, p.proveedor_id, p.id), "commit")
+    def eliminar_producto(self, id_producto: int):
+        movimientos = self.ejecutar("SELECT id FROM movimiento WHERE producto_id = ?", (id_producto,), "uno")
+        if movimientos: raise ConflictoError("No se puede eliminar: el producto ya tiene movimientos en el historial.")
+        self.ejecutar("DELETE FROM producto WHERE id = ?", (id_producto,), "commit")
 
+    # --- Movimientos ---
     def guardar_movimiento(self, m: Movimiento) -> Movimiento:
         m.id = self.ejecutar(
             "INSERT INTO movimiento (producto_id, usuario_id, tipo, cantidad, motivo, referencia, fecha) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -341,15 +375,41 @@ class InventarioService:
     def crear_categoria(self, admin: dict, nombre: str) -> Categoria:
         self._exigir_admin(admin, "crear categorías")
         return self.repo.guardar_categoria(Categoria(nombre))
+    def editar_categoria(self, admin: dict, id_cat, nombre):
+        self._exigir_admin(admin, "editar categorías")
+        self.repo.actualizar_categoria(Categoria(nombre, id=id_cat))
+    def eliminar_categoria(self, admin: dict, id_cat):
+        self._exigir_admin(admin, "eliminar categorías")
+        self.repo.eliminar_categoria(id_cat)
 
     def crear_proveedor(self, admin: dict, nombre: str, telefono: str = "") -> Proveedor:
         self._exigir_admin(admin, "crear proveedores")
         return self.repo.guardar_proveedor(Proveedor(nombre, telefono))
+    def editar_proveedor(self, admin: dict, id_prov, nombre, telefono):
+        self._exigir_admin(admin, "editar proveedores")
+        self.repo.actualizar_proveedor(Proveedor(nombre, telefono, id=id_prov))
+    def eliminar_proveedor(self, admin: dict, id_prov):
+        self._exigir_admin(admin, "eliminar proveedores")
+        self.repo.eliminar_proveedor(id_prov)
 
     def crear_producto(self, admin: dict, nombre, precio, stock, minimo, unidad="und", categoria_id=None, proveedor_id=None) -> Producto:
         self._exigir_admin(admin, "registrar productos")
         p = Producto(nombre, precio, int(stock), int(minimo), unidad, categoria_id, proveedor_id)
         return self.repo.guardar_producto(p)
+    def editar_producto(self, admin: dict, id_producto, nombre, precio, minimo, unidad, categoria_id=None, proveedor_id=None):
+        self._exigir_admin(admin, "editar productos")
+        p = self.repo.obtener_producto(int(id_producto))
+        if not p: raise DatosInvalidosError("El producto no existe.")
+        p.nombre = nombre.strip()
+        p.precio = float(precio)
+        p.stock_minimo = int(minimo)
+        p.unidad = unidad
+        p.categoria_id = categoria_id
+        p.proveedor_id = proveedor_id
+        self.repo.actualizar_producto(p)
+    def eliminar_producto(self, admin: dict, id_producto):
+        self._exigir_admin(admin, "eliminar productos")
+        self.repo.eliminar_producto(int(id_producto))
 
     def registrar_movimiento(self, usuario: dict, id_producto: int, tipo: str, cantidad: int, motivo: str = "", referencia: str = ""):
         clase = self.TIPOS.get(tipo)
@@ -357,11 +417,9 @@ class InventarioService:
         if tipo == "ENTRADA": self._exigir_admin(usuario, "registrar entradas de mercadería")
         producto = self.repo.obtener_producto(id_producto)
         if producto is None: raise DatosInvalidosError("El equipo o material no existe.")
-
         mov = clase(producto, int(cantidad), motivo, referencia, usuario["id"])
         stock_anterior = producto.stock
         mov.aplicar()
-
         with self.repo.transaccion():
             if self.repo.actualizar_stock(producto.id, producto.stock, stock_anterior) == 0:
                 raise ConflictoError("Otro usuario modificó este producto. Vuelve a intentarlo.")
@@ -390,8 +448,6 @@ class InventarioService:
 # =============================================================================
 # 4. INTERFAZ WEB (Streamlit)
 # =============================================================================
-
-# AQUÍ ESTÁ LA MAGIA: initial_sidebar_state="expanded" fuerza el menú abierto
 st.set_page_config(page_title="TechFyre | Inventario", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
 
 def _version_streamlit() -> tuple:
@@ -404,7 +460,6 @@ st.markdown("""
 <style>
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;600;800&display=swap');
 html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
-/* Ocultamos solo el footer y menú, pero dejamos visible la flechita del menú lateral */
 #MainMenu, footer { visibility: hidden; }
 div[data-testid="stMetric"] { background: rgba(128,128,128,0.08); border: 1px solid rgba(128,128,128,0.25); padding: 16px 20px; border-radius: 12px; }
 .stButton>button[kind="primary"], .stFormSubmitButton>button[kind="primaryFormSubmit"] { background: linear-gradient(135deg, #89B4FA 0%, #B4BEFE 100%); color: #11111B; font-weight: 600; border: none; border-radius: 8px; }
@@ -494,10 +549,19 @@ def vista_dashboard(usuario: dict):
 def vista_catalogo(usuario: dict):
     st.title("Catálogo de equipos y materiales")
     es_admin = usuario["rol"] == ADMIN
-    tabs = st.tabs(["📋 Inventario"] + (["➕ Registrar producto"] if es_admin else []))
+    
+    # Pestañas dinámicas según el rol
+    tabs_list = ["📋 Inventario"]
+    if es_admin:
+        tabs_list.extend(["➕ Registrar producto", "🏷️ Proveedores y Categorías"])
+    
+    tabs = st.tabs(tabs_list)
+    
+    # --- Pestaña 1: Inventario ---
     with tabs[0]:
         productos = service.listar_productos()
-        if not productos: st.info("No hay productos registrados aún.")
+        if not productos: 
+            st.info("No hay productos registrados aún.")
         else:
             cats = {c[0]: c[1] for c in service.listar_categorias()}
             provs = {p[0]: p[1] for p in service.listar_proveedores()}
@@ -506,28 +570,60 @@ def vista_catalogo(usuario: dict):
                 "Proveedor": provs.get(p.proveedor_id, "—"), "Precio (S/)": p.precio,
                 "Stock": p.stock, "Unidad": p.unidad, "Mínimo": p.stock_minimo,
                 "Estado": "⚠️ Reponer" if p.necesita_reposicion() else "✅ OK"} for p in productos])
+            
             f1, f2 = st.columns([3, 1])
             texto = f1.text_input("🔎 Buscar equipo o material", placeholder="Ej: cable, router…")
             solo_alertas = f2.checkbox("Solo stock bajo")
             if texto: df = df[df["Equipo / Material"].str.contains(texto, case=False, na=False)]
             if solo_alertas: df = df[df["Estado"].str.contains("Reponer")]
+            
             st.dataframe(df.style.map(estilo_estado, subset=["Estado"]), hide_index=True, column_config={"Precio (S/)": st.column_config.NumberColumn(format="S/ %.2f")}, **FULL)
             st.download_button("📥 Descargar reporte (CSV para Excel)", data=df.to_csv(index=False).encode("utf-8-sig"), file_name=f"inventario_{ahora():%Y%m%d}.csv", mime="text/csv")
+
+            if es_admin:
+                st.divider()
+                with st.expander("✏️ Editar o Eliminar un Producto (Si te equivocaste)"):
+                    opciones_prod = {f"#{p.id} - {p.nombre}": p for p in productos}
+                    seleccion = st.selectbox("Selecciona el producto a modificar", list(opciones_prod.keys()))
+                    p_sel = opciones_prod[seleccion]
+                    
+                    with st.form("form_editar"):
+                        col1, col2 = st.columns(2)
+                        nuevo_nombre = col1.text_input("Nombre", value=p_sel.nombre)
+                        nuevo_precio = col2.number_input("Precio (S/)", value=p_sel.precio, min_value=0.0, step=0.5)
+                        nuevo_minimo = col1.number_input("Stock Mínimo", value=p_sel.stock_minimo, min_value=0)
+                        
+                        idx_unidad = UNIDADES.index(p_sel.unidad) if p_sel.unidad in UNIDADES else 0
+                        nueva_unidad = col2.selectbox("Unidad", UNIDADES, index=idx_unidad)
+                        
+                        cat_op = {"Sin categoría": None, **{c[1]: c[0] for c in service.listar_categorias()}}
+                        prov_op = {"Sin proveedor": None, **{p[1]: p[0] for p in service.listar_proveedores()}}
+                        
+                        idx_cat = list(cat_op.values()).index(p_sel.categoria_id) if p_sel.categoria_id in cat_op.values() else 0
+                        idx_prov = list(prov_op.values()).index(p_sel.proveedor_id) if p_sel.proveedor_id in prov_op.values() else 0
+                        
+                        nueva_cat = col1.selectbox("Categoría", list(cat_op.keys()), index=idx_cat)
+                        nuevo_prov = col2.selectbox("Proveedor", list(prov_op.keys()), index=idx_prov)
+
+                        col_btn1, col_btn2 = st.columns(2)
+                        guardar = col_btn1.form_submit_button("💾 Guardar Cambios", type="primary", **FULL)
+                        borrar = col_btn2.form_submit_button("🗑️ Eliminar Producto", **FULL)
+                        
+                        if guardar:
+                            exito, _ = ejecutar_seguro(service.editar_producto, usuario, p_sel.id, nuevo_nombre, nuevo_precio, nuevo_minimo, nueva_unidad, cat_op[nueva_cat], prov_op[nuevo_prov])
+                            if exito:
+                                st.success("Producto actualizado correctamente.")
+                                st.rerun()
+                        
+                        if borrar:
+                            exito, _ = ejecutar_seguro(service.eliminar_producto, usuario, p_sel.id)
+                            if exito:
+                                st.success("Producto eliminado.")
+                                st.rerun()
+
+    # --- Pestaña 2: Registrar Producto ---
     if es_admin:
         with tabs[1]:
-            with st.expander("➕ Nueva categoría o proveedor"):
-                a, b = st.columns(2)
-                with a.form("form_cat", clear_on_submit=True):
-                    nombre_cat = st.text_input("Nombre de la categoría")
-                    if st.form_submit_button("Guardar categoría", **FULL):
-                        exito, _ = ejecutar_seguro(service.crear_categoria, usuario, nombre_cat)
-                        if exito: st.toast("Categoría creada", icon="✅"); st.rerun()
-                with b.form("form_prov", clear_on_submit=True):
-                    nombre_prov = st.text_input("Nombre del proveedor")
-                    tel_prov = st.text_input("Teléfono (opcional)")
-                    if st.form_submit_button("Guardar proveedor", **FULL):
-                        exito, _ = ejecutar_seguro(service.crear_proveedor, usuario, nombre_prov, tel_prov)
-                        if exito: st.toast("Proveedor creado", icon="✅"); st.rerun()
             cat_op = {"Sin categoría": None, **{c[1]: c[0] for c in service.listar_categorias()}}
             prov_op = {"Sin proveedor": None, **{p[1]: p[0] for p in service.listar_proveedores()}}
             with st.form("form_producto", clear_on_submit=True):
@@ -542,6 +638,88 @@ def vista_catalogo(usuario: dict):
                 if st.form_submit_button("Guardar producto", type="primary", **FULL):
                     exito, p = ejecutar_seguro(service.crear_producto, usuario, nombre, precio, stock, minimo, unidad, cat_op[cat], prov_op[prov])
                     if exito: st.toast("Producto registrado", icon="📦"); st.success(f"Producto '{p.nombre}' registrado (ID {p.id}).")
+
+        # --- Pestaña 3: Proveedores y Categorías ---
+        with tabs[2]:
+            st.subheader("🏭 Gestión de Proveedores")
+            provs = service.listar_proveedores()
+            if provs:
+                df_provs = pd.DataFrame(provs, columns=["ID", "Nombre del Proveedor", "Teléfono"])
+                st.dataframe(df_provs, hide_index=True, **FULL)
+            else:
+                st.info("No hay proveedores registrados.")
+            
+            with st.expander("➕ Agregar / Editar / Eliminar Proveedor"):
+                col_a, col_b = st.columns(2)
+                with col_a:
+                    st.markdown("**Nuevo Proveedor**")
+                    with st.form("form_nuevo_prov", clear_on_submit=True):
+                        n_prov = st.text_input("Nombre")
+                        t_prov = st.text_input("Teléfono")
+                        if st.form_submit_button("Agregar Proveedor", **FULL):
+                            exito, _ = ejecutar_seguro(service.crear_proveedor, usuario, n_prov, t_prov)
+                            if exito:
+                                st.toast("Proveedor agregado", icon="✅")
+                                st.rerun()
+                
+                with col_b:
+                    st.markdown("**Modificar Proveedor Existente**")
+                    if provs:
+                        op_provs = {f"#{p[0]} - {p[1]}": p for p in provs}
+                        sel_prov = st.selectbox("Seleccionar Proveedor", list(op_provs.keys()))
+                        p_sel_prov = op_provs[sel_prov]
+                        
+                        with st.form("form_edit_prov"):
+                            n_edit_prov = st.text_input("Nombre", value=p_sel_prov[1])
+                            t_edit_prov = st.text_input("Teléfono", value=p_sel_prov[2] or "")
+                            
+                            c_btn1, c_btn2 = st.columns(2)
+                            if c_btn1.form_submit_button("💾 Guardar", **FULL):
+                                exito, _ = ejecutar_seguro(service.editar_proveedor, usuario, p_sel_prov[0], n_edit_prov, t_edit_prov)
+                                if exito: st.toast("Proveedor actualizado", icon="✅"); st.rerun()
+                            if c_btn2.form_submit_button("🗑️ Eliminar", **FULL):
+                                exito, _ = ejecutar_seguro(service.eliminar_proveedor, usuario, p_sel_prov[0])
+                                if exito: st.toast("Proveedor eliminado", icon="🗑️"); st.rerun()
+
+            st.divider()
+            
+            st.subheader("🏷️ Gestión de Categorías")
+            cats = service.listar_categorias()
+            if cats:
+                df_cats = pd.DataFrame(cats, columns=["ID", "Nombre de la Categoría"])
+                st.dataframe(df_cats, hide_index=True, **FULL)
+            else:
+                st.info("No hay categorías registradas.")
+
+            with st.expander("➕ Agregar / Editar / Eliminar Categoría"):
+                col_c, col_d = st.columns(2)
+                with col_c:
+                    st.markdown("**Nueva Categoría**")
+                    with st.form("form_nueva_cat", clear_on_submit=True):
+                        n_cat = st.text_input("Nombre de la categoría")
+                        if st.form_submit_button("Agregar Categoría", **FULL):
+                            exito, _ = ejecutar_seguro(service.crear_categoria, usuario, n_cat)
+                            if exito:
+                                st.toast("Categoría agregada", icon="✅")
+                                st.rerun()
+                                
+                with col_d:
+                    st.markdown("**Modificar Categoría Existente**")
+                    if cats:
+                        op_cats = {f"#{c[0]} - {c[1]}": c for c in cats}
+                        sel_cat = st.selectbox("Seleccionar Categoría", list(op_cats.keys()))
+                        c_sel = op_cats[sel_cat]
+                        
+                        with st.form("form_edit_cat"):
+                            n_edit_cat = st.text_input("Nombre", value=c_sel[1])
+                            
+                            c_btn3, c_btn4 = st.columns(2)
+                            if c_btn3.form_submit_button("💾 Guardar", **FULL):
+                                exito, _ = ejecutar_seguro(service.editar_categoria, usuario, c_sel[0], n_edit_cat)
+                                if exito: st.toast("Categoría actualizada", icon="✅"); st.rerun()
+                            if c_btn4.form_submit_button("🗑️ Eliminar", **FULL):
+                                exito, _ = ejecutar_seguro(service.eliminar_categoria, usuario, c_sel[0])
+                                if exito: st.toast("Categoría eliminada", icon="🗑️"); st.rerun()
 
 def vista_movimientos(usuario: dict):
     st.title("Registro de entradas y salidas")
