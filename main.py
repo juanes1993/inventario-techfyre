@@ -1,6 +1,6 @@
 """
 =============================================================================
-SISTEMA DE INVENTARIO ENTERPRISE V3 - J & D TECHFYRE S.A.C.
+SISTEMA DE INVENTARIO ENTERPRISE V4 - J & D TECHFYRE S.A.C.
 Módulo: Interfaz Gráfica Segura (Streamlit) + Arquitectura de Software Avanzada
 =============================================================================
 """
@@ -30,14 +30,14 @@ st.markdown("""
     footer {visibility: hidden;}
     header {visibility: hidden;}
     
-    /* FORZAR BARRA LATERAL ABIERTA SIEMPRE */
+    /* Forzar Barra Lateral */
     [data-testid="stSidebar"] {
         transform: translateX(0px) !important;
         min-width: 250px !important;
         display: block !important;
     }
     
-    /* Estilo de Tarjetas de Métricas */
+    /* Tarjetas de Métricas */
     div[data-testid="metric-container"] {
         background: linear-gradient(145deg, #1E1E2E, #181825);
         border: 1px solid #313244;
@@ -80,6 +80,7 @@ class StockInsuficienteError(InventarioError): pass
 class Producto:
     def __init__(self, nombre: str, precio: float, stock: int = 0, stock_minimo: int = 5, id: int = None):
         if not nombre.strip(): raise DatosInvalidosError("El nombre es obligatorio.")
+        if precio < 0: raise DatosInvalidosError("El precio no puede ser negativo.")
         self.id = id
         self.nombre = nombre.strip()
         self.precio = precio
@@ -206,12 +207,9 @@ def init_system():
 service, repo = init_system()
 
 # --- INICIALIZACIÓN SEGURA DEL ESTADO ---
-if "auth" not in st.session_state:
-    st.session_state.auth = False
-if "user" not in st.session_state:
-    st.session_state.user = None
-if "menu" not in st.session_state:
-    st.session_state.menu = "📊 Dashboard"
+if "auth" not in st.session_state: st.session_state.auth = False
+if "user" not in st.session_state: st.session_state.user = None
+if "menu" not in st.session_state: st.session_state.menu = "📊 Dashboard"
 
 # --- PANTALLA DE LOGIN ---
 if not st.session_state.auth:
@@ -220,10 +218,11 @@ if not st.session_state.auth:
         st.markdown("<br><br>", unsafe_allow_html=True)
         st.markdown("<div class='login-container'>", unsafe_allow_html=True)
         st.markdown("<h1 style='color: #89B4FA;'>🛡️ J&D TECHFYRE</h1>", unsafe_allow_html=True)
+        st.markdown("<p style='color: #A6ADC8;'>Portal Corporativo de Inventario</p>", unsafe_allow_html=True)
         with st.form("login"):
-            user = st.text_input("Usuario (admin)")
-            pwd = st.text_input("Contraseña (Admin1234)", type="password")
-            if st.form_submit_button("Ingresar", use_container_width=True):
+            user = st.text_input("Usuario")
+            pwd = st.text_input("Contraseña", type="password")
+            if st.form_submit_button("Ingresar al Sistema", use_container_width=True):
                 user_data = service.login(user, pwd)
                 if user_data:
                     st.session_state.auth = True
@@ -242,10 +241,7 @@ with st.sidebar:
     st.markdown("---")
     
     opciones_menu = ["📊 Dashboard", "📦 Catálogo", "🔄 Movimientos", "📜 Historial"]
-    
-    # PROTECCIÓN CONTRA EL ERROR KeyError
-    if st.session_state.menu not in opciones_menu:
-        st.session_state.menu = "📊 Dashboard"
+    if st.session_state.menu not in opciones_menu: st.session_state.menu = "📊 Dashboard"
         
     menu_seleccionado = st.radio("Navegación", opciones_menu, index=opciones_menu.index(st.session_state.menu))
     st.session_state.menu = menu_seleccionado
@@ -315,7 +311,16 @@ elif st.session_state.menu == "📦 Catálogo":
             csv = df.to_csv(index=False).encode('utf-8')
             st.download_button("📥 Descargar Reporte (Excel/CSV)", data=csv, file_name=f"inventario_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv")
             
-            st.dataframe(df.style.applymap(lambda x: 'color: #F38BA8; font-weight: bold' if x == '⚠️ Reponer' else 'color: #A6E3A1', subset=['Estado']), use_container_width=True, hide_index=True)
+            # SOLUCIÓN AL ERROR DE PANDAS: applymap -> map
+            try:
+                styled_df = df.style.map(lambda x: 'color: #F38BA8; font-weight: bold' if x == '⚠️ Reponer' else 'color: #A6E3A1', subset=['Estado'])
+            except AttributeError:
+                # Fallback para versiones antiguas de pandas
+                styled_df = df.style.applymap(lambda x: 'color: #F38BA8; font-weight: bold' if x == '⚠️ Reponer' else 'color: #A6E3A1', subset=['Estado'])
+                
+            st.dataframe(styled_df, use_container_width=True, hide_index=True)
+        else:
+            st.info("No hay productos registrados aún.")
     
     with tab2:
         if st.session_state.user['rol'] != "Administrador":
