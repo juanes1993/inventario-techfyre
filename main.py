@@ -314,7 +314,7 @@ class Repositorio:
 
 
 # =============================================================================
-# 3. CAPA DE SERVICIOS
+# 3. CAPA DE SERVICIOS (¡AQUÍ ESTÁ LA CORRECCIÓN!)
 # =============================================================================
 class InventarioService:
     TIPOS = {"ENTRADA": Entrada, "SALIDA": Salida}
@@ -396,6 +396,8 @@ class InventarioService:
         self._exigir_admin(admin, "registrar productos")
         p = Producto(nombre, precio, int(stock), int(minimo), unidad, categoria_id, proveedor_id)
         return self.repo.guardar_producto(p)
+        
+    # ¡ESTAS ERAN LAS QUE FALTABAN!
     def editar_producto(self, admin: dict, id_producto, nombre, precio, minimo, unidad, categoria_id=None, proveedor_id=None):
         self._exigir_admin(admin, "editar productos")
         p = self.repo.obtener_producto(int(id_producto))
@@ -407,6 +409,7 @@ class InventarioService:
         p.categoria_id = categoria_id
         p.proveedor_id = proveedor_id
         self.repo.actualizar_producto(p)
+        
     def eliminar_producto(self, admin: dict, id_producto):
         self._exigir_admin(admin, "eliminar productos")
         self.repo.eliminar_producto(int(id_producto))
@@ -550,14 +553,12 @@ def vista_catalogo(usuario: dict):
     st.title("Catálogo de equipos y materiales")
     es_admin = usuario["rol"] == ADMIN
     
-    # Pestañas dinámicas según el rol
     tabs_list = ["📋 Inventario"]
     if es_admin:
         tabs_list.extend(["➕ Registrar producto", "🏷️ Proveedores y Categorías"])
     
     tabs = st.tabs(tabs_list)
     
-    # --- Pestaña 1: Inventario ---
     with tabs[0]:
         productos = service.listar_productos()
         if not productos: 
@@ -621,7 +622,6 @@ def vista_catalogo(usuario: dict):
                                 st.success("Producto eliminado.")
                                 st.rerun()
 
-    # --- Pestaña 2: Registrar Producto ---
     if es_admin:
         with tabs[1]:
             cat_op = {"Sin categoría": None, **{c[1]: c[0] for c in service.listar_categorias()}}
@@ -639,7 +639,6 @@ def vista_catalogo(usuario: dict):
                     exito, p = ejecutar_seguro(service.crear_producto, usuario, nombre, precio, stock, minimo, unidad, cat_op[cat], prov_op[prov])
                     if exito: st.toast("Producto registrado", icon="📦"); st.success(f"Producto '{p.nombre}' registrado (ID {p.id}).")
 
-        # --- Pestaña 3: Proveedores y Categorías ---
         with tabs[2]:
             st.subheader("🏭 Gestión de Proveedores")
             provs = service.listar_proveedores()
