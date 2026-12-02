@@ -100,7 +100,7 @@ class Salida(Movimiento):
 class Repositorio:
     def __init__(self):
         url = os.environ.get("DATABASE_URL")
-        self.error_conexion = None
+        self.error_conexion = "No DATABASE_URL configured"
         if url:
             try:
                 import pymysql
@@ -126,9 +126,8 @@ class Repositorio:
             host=u.hostname, port=u.port or 3306,
             user=unquote(u.username or ""), password=unquote(u.password or ""),
             database=u.path.lstrip("/"), charset="utf8mb4",
+            ssl={"ssl": True} # OBLIGATORIO PARA AIVEN
         )
-        # Forzar SSL para Aiven
-        opciones["ssl"] = {'ssl': True}
         return pymysql.connect(**opciones)
 
     def _ejecutar(self, sql, params=(), uno=False, todos=False, commit=True, insertar=False):
@@ -232,16 +231,21 @@ def conectar_bd():
     inv = Inventario(repo)
     return repo, inv
 
-repo, inv = conectar_bd()
+try:
+    repo, inv = conectar_bd()
+except Exception as e:
+    st.error(f"Error al inicializar la base de datos: {e}")
+    st.stop()
 
 st.sidebar.title("J & D TECHFYRE")
 st.sidebar.markdown("Sistema de Inventario")
 
-# --- INDICADOR DE CONEXIÓN ---
-if repo.nube:
+# --- INDICADOR DE CONEXIÓN SEGURO ---
+if getattr(repo, 'nube', False):
     st.sidebar.success("✅ Conectado a MySQL en la Nube (Aiven)")
 else:
-    st.sidebar.warning(f"⚠️ Usando SQLite Local. Error: {repo.error_conexion}")
+    error_msg = getattr(repo, 'error_conexion', 'Error desconocido')
+    st.sidebar.warning(f"⚠️ Usando SQLite Local. Detalle: {error_msg}")
 
 menu = st.sidebar.radio("Navegación", ["📊 Ver Inventario", "📥 Registrar Movimiento", "➕ Nuevo Producto"])
 
