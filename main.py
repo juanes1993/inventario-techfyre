@@ -106,7 +106,8 @@ class Repositorio:
                 self.con = self._conectar_mysql(url)
                 self.ph = "%s"
                 self.nube = True
-            except Exception:
+            except Exception as e:
+                print(f"Error conectando a MySQL: {e}. Usando SQLite.")
                 self.con = sqlite3.connect("inventario_local.db", check_same_thread=False)
                 self.ph = "?"
                 self.nube = False
@@ -116,7 +117,7 @@ class Repositorio:
             self.nube = False
         self._crear_tablas()
 
-       @staticmethod
+    @staticmethod
     def _conectar_mysql(url):
         import pymysql
         u = urlparse(url)
@@ -129,7 +130,7 @@ class Repositorio:
         if ca:
             opciones["ssl_ca"] = ca
         else:
-            opciones["ssl"] = {'ssl': True} # Fuerza la conexión segura para Aiven
+            opciones["ssl"] = {'ssl': True}
         return pymysql.connect(**opciones)
 
     def _ejecutar(self, sql, params=(), uno=False, todos=False, commit=True, insertar=False):
@@ -233,7 +234,11 @@ def conectar_bd():
     inv = Inventario(repo)
     return repo, inv
 
-repo, inv = conectar_bd()
+try:
+    repo, inv = conectar_bd()
+except Exception as e:
+    st.error(f"Error crítico al conectar a la base de datos: {e}")
+    st.stop()
 
 st.sidebar.title("J & D TECHFYRE")
 st.sidebar.markdown("Sistema de Inventario")
