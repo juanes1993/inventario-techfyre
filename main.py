@@ -199,7 +199,6 @@ class Repositorio:
             if not self._tx: self.con.commit()
             return res
         except Exception as e:
-            # Si es un error de conexión en la nube, reintentar
             if self.nube and intentos > 0:
                 time.sleep(2)
                 self._forzar_conexion()
@@ -578,4 +577,10 @@ def vista_catalogo(usuario: dict):
                 "ID": p.id, "Equipo / Material": p.nombre, "Categoría": cats.get(p.categoria_id, "—"),
                 "Proveedor": provs.get(p.proveedor_id, "—"), "Precio (S/)": p.precio,
                 "Stock": p.stock, "Unidad": p.unidad, "Mínimo": p.stock_minimo,
-                "Estado": "⚠️ Reponer" if p.necesita_repos
+                "Estado": "⚠️ Reponer" if p.necesita_reposicion() else "✅ OK"} for p in productos])
+            
+            f1, f2 = st.columns([3, 1])
+            texto = f1.text_input("🔎 Buscar equipo o material", placeholder="Ej: cable, router…")
+            solo_alertas = f2.checkbox("Solo stock bajo")
+            if texto: df = df[df["Equipo / Material"].str.contains(texto, case=False, na=False)]
+            if solo_alertas: df
