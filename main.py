@@ -314,7 +314,7 @@ class Repositorio:
 
 
 # =============================================================================
-# 3. CAPA DE SERVICIOS (¡AQUÍ ESTÁ LA CORRECCIÓN!)
+# 3. CAPA DE SERVICIOS
 # =============================================================================
 class InventarioService:
     TIPOS = {"ENTRADA": Entrada, "SALIDA": Salida}
@@ -397,7 +397,6 @@ class InventarioService:
         p = Producto(nombre, precio, int(stock), int(minimo), unidad, categoria_id, proveedor_id)
         return self.repo.guardar_producto(p)
         
-    # ¡ESTAS ERAN LAS QUE FALTABAN!
     def editar_producto(self, admin: dict, id_producto, nombre, precio, minimo, unidad, categoria_id=None, proveedor_id=None):
         self._exigir_admin(admin, "editar productos")
         p = self.repo.obtener_producto(int(id_producto))
@@ -469,7 +468,7 @@ div[data-testid="stMetric"] { background: rgba(128,128,128,0.08); border: 1px so
 </style>
 """, unsafe_allow_html=True)
 
-@st.cache_resource
+# Quitamos el @st.cache_resource para evitar errores de caché
 def iniciar_sistema():
     repo = Repositorio(os.environ.get("DATABASE_URL"))
     servicio = InventarioService(repo)
