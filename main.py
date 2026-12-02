@@ -1,9 +1,7 @@
 """
 =============================================================================
-SISTEMA DE INVENTARIO ENTERPRISE - J & D TECHFYRE S.A.C.
+SISTEMA DE INVENTARIO ENTERPRISE V2 - J & D TECHFYRE S.A.C.
 Módulo: Interfaz Gráfica Segura (Streamlit) + Arquitectura de Software Avanzada
-Descripción: Solución integral para la gestión de telecomunicaciones con 
-             persistencia en MySQL Cloud, seguridad con hashing y reportes.
 =============================================================================
 """
 
@@ -28,10 +26,17 @@ st.markdown("""
     
     html, body, [class*="css"] { font-family: 'Inter', sans-serif; }
     
-    /* Ocultar menús por defecto de Streamlit */
+    /* Ocultar menús de Streamlit */
     #MainMenu {visibility: hidden;}
     footer {visibility: hidden;}
     header {visibility: hidden;}
+    
+    /* FORZAR BARRA LATERAL ABIERTA SIEMPRE */
+    [data-testid="stSidebar"] {
+        transform: translateX(0px) !important;
+        min-width: 250px !important;
+        display: block !important;
+    }
     
     /* Estilo de Tarjetas de Métricas */
     div[data-testid="metric-container"] {
@@ -40,11 +45,6 @@ st.markdown("""
         padding: 20px;
         border-radius: 12px;
         box-shadow: 0 8px 16px rgba(0,0,0,0.3);
-        transition: transform 0.3s ease;
-    }
-    div[data-testid="metric-container"]:hover {
-        transform: translateY(-5px);
-        border-color: #89B4FA;
     }
     
     /* Botones Principales */
@@ -54,13 +54,10 @@ st.markdown("""
         font-weight: 600;
         border-radius: 8px;
         border: none;
-        padding: 0.5rem 1rem;
         transition: all 0.3s ease;
-        box-shadow: 0 4px 10px rgba(137, 180, 250, 0.2);
     }
     .stButton>button:hover {
         transform: scale(1.02);
-        box-shadow: 0 6px 15px rgba(137, 180, 250, 0.4);
     }
     
     /* Contenedor de Login */
@@ -68,7 +65,6 @@ st.markdown("""
         background: rgba(30, 30, 46, 0.95);
         padding: 40px;
         border-radius: 20px;
-        box-shadow: 0 15px 35px rgba(0,0,0,0.5);
         border: 1px solid #313244;
         text-align: center;
     }
@@ -76,64 +72,45 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # =============================================================================
-# 1. CAPA DE DOMINIO (Reglas de Negocio)
+# 1. CAPA DE DOMINIO
 # =============================================================================
-class InventarioError(Exception):
-    """Excepción base para el dominio."""
-    pass
-
+class InventarioError(Exception): pass
 class DatosInvalidosError(InventarioError): pass
 class StockInsuficienteError(InventarioError): pass
 
 class Producto:
     def __init__(self, nombre: str, precio: float, stock: int = 0, stock_minimo: int = 5, id: int = None):
-        if not nombre.strip(): raise DatosInvalidosError("El nombre del equipo es obligatorio.")
-        if precio < 0: raise DatosInvalidosError("El precio no puede ser negativo.")
-        if stock < 0: raise DatosInvalidosError("El stock no puede ser negativo.")
-        
+        if not nombre.strip(): raise DatosInvalidosError("El nombre es obligatorio.")
         self.id = id
         self.nombre = nombre.strip()
         self.precio = precio
-        self.__stock = stock  # Encapsulamiento estricto
+        self.__stock = stock
         self.stock_minimo = stock_minimo
 
     @property
-    def stock(self) -> int:
-        return self.__stock
-
-    def aumentar_stock(self, cantidad: int) -> None:
-        self.__stock += cantidad
-
-    def reducir_stock(self, cantidad: int) -> None:
-        if cantidad > self.__stock:
-            raise StockInsuficienteError(f"Operación denegada: Solo hay {self.__stock} unidades de '{self.nombre}'.")
-        self.__stock -= cantidad
-
-    def necesita_reposicion(self) -> bool:
-        return self.__stock <= self.stock_minimo
+    def stock(self): return self.__stock
+    def aumentar_stock(self, c): self.__stock += c
+    def reducir_stock(self, c):
+        if c > self.__stock: raise StockInsuficienteError(f"Stock insuficiente ({self.__stock} disp).")
+        self.__stock -= c
+    def necesita_reposicion(self): return self.__stock <= self.stock_minimo
 
 class Movimiento(ABC):
     def __init__(self, producto: Producto, cantidad: int, motivo: str):
-        if cantidad <= 0: raise DatosInvalidosError("La cantidad debe ser mayor a cero.")
-        self.producto = producto
-        self.cantidad = cantidad
-        self.motivo = motivo
+        if cantidad <= 0: raise DatosInvalidosError("Cantidad debe ser > 0.")
+        self.producto, self.cantidad, self.motivo = producto, cantidad, motivo
         self.fecha = datetime.now()
-
     @abstractmethod
-    def aplicar(self) -> None:
-        pass
+    def aplicar(self): pass
 
 class Entrada(Movimiento):
-    def aplicar(self) -> None:
-        self.producto.aumentar_stock(self.cantidad)
+    def aplicar(self): self.producto.aumentar_stock(self.cantidad)
 
 class Salida(Movimiento):
-    def aplicar(self) -> None:
-        self.producto.reducir_stock(self.cantidad)
+    def aplicar(self): self.producto.reducir_stock(self.cantidad)
 
 # =============================================================================
-# 2. CAPA DE PERSISTENCIA (Base de Datos Aiven / SQLite)
+# 2. CAPA DE PERSISTENCIA
 # =============================================================================
 class Repositorio:
     def __init__(self):
@@ -148,8 +125,7 @@ class Repositorio:
                 self.con = pymysql.connect(
                     host=u.hostname, port=u.port or 3306,
                     user=unquote(u.username or ""), password=unquote(u.password or ""),
-                    database=u.path.lstrip("/"), charset="utf8mb4",
-                    ssl_disabled=False # Requerido para Aiven
+                    database=u.path.lstrip("/"), charset="utf8mb4", ssl_disabled=False
                 )
                 self.ph, self.nube = "%s", True
             except Exception as e:
@@ -157,7 +133,6 @@ class Repositorio:
                 self.con = self._conectar_sqlite()
         else:
             self.con = self._conectar_sqlite()
-            
         self._crear_tablas()
         self._crear_admin_por_defecto()
 
@@ -168,12 +143,10 @@ class Repositorio:
     def ejecutar(self, sql: str, params: tuple = (), tipo: str = "select"):
         cur = self.con.cursor()
         cur.execute(sql.replace("?", self.ph), params)
-        
         if tipo == "insert": res = cur.lastrowid
         elif tipo == "uno": res = cur.fetchone()
         elif tipo == "todos": res = cur.fetchall()
         else: res = None
-            
         self.con.commit()
         return res
 
@@ -184,18 +157,16 @@ class Repositorio:
         self.ejecutar(f"CREATE TABLE IF NOT EXISTS movimiento (id {pk}, producto_id INT, tipo VARCHAR(10), cantidad INT, motivo VARCHAR(120), fecha TIMESTAMP DEFAULT CURRENT_TIMESTAMP)", tipo="commit")
 
     def _crear_admin_por_defecto(self):
-        # Crea el admin si la tabla está vacía
         if not self.ejecutar("SELECT id FROM usuario WHERE username = 'admin'", tipo="uno"):
             hash_pwd = hashlib.sha256("Admin1234".encode()).hexdigest()
             self.ejecutar("INSERT INTO usuario (username, password_hash, rol) VALUES (?, ?, ?)", 
                           ("admin", hash_pwd, "Administrador"), "commit")
 
 # =============================================================================
-# 3. CAPA DE SERVICIOS (Lógica de Aplicación)
+# 3. CAPA DE SERVICIOS
 # =============================================================================
 class InventarioService:
-    def __init__(self, repo: Repositorio):
-        self.repo = repo
+    def __init__(self, repo: Repositorio): self.repo = repo
 
     def login(self, username, password):
         hash_pwd = hashlib.sha256(password.encode()).hexdigest()
@@ -215,10 +186,8 @@ class InventarioService:
     def registrar_movimiento(self, prod_id, tipo, cantidad, motivo):
         prod = next((p for p in self.listar_productos() if p.id == prod_id), None)
         if not prod: raise DatosInvalidosError("Producto no encontrado.")
-        
         mov = Entrada(prod, cantidad, motivo) if tipo == "ENTRADA" else Salida(prod, cantidad, motivo)
         mov.aplicar()
-        
         self.repo.ejecutar("UPDATE producto SET stock = ? WHERE id = ?", (prod.stock, prod.id), "commit")
         self.repo.ejecutar("INSERT INTO movimiento (producto_id, tipo, cantidad, motivo) VALUES (?, ?, ?, ?)", 
                            (prod.id, tipo, cantidad, motivo), "commit")
@@ -237,10 +206,10 @@ def init_system():
 
 service, repo = init_system()
 
-# --- ESTADO DE SESIÓN ---
 if "auth" not in st.session_state:
     st.session_state.auth = False
     st.session_state.user = None
+    st.session_state.menu = "📊 Dashboard"
 
 # --- PANTALLA DE LOGIN ---
 if not st.session_state.auth:
@@ -248,32 +217,32 @@ if not st.session_state.auth:
     with col2:
         st.markdown("<br><br>", unsafe_allow_html=True)
         st.markdown("<div class='login-container'>", unsafe_allow_html=True)
-        st.markdown("<h1 style='color: #89B4FA; font-size: 2.5rem;'>🛡️ J&D TECHFYRE</h1>", unsafe_allow_html=True)
-        st.markdown("<p style='color: #A6ADC8;'>Portal Corporativo de Inventario</p>", unsafe_allow_html=True)
-        
+        st.markdown("<h1 style='color: #89B4FA;'>🛡️ J&D TECHFYRE</h1>", unsafe_allow_html=True)
         with st.form("login"):
-            user = st.text_input("Usuario")
-            pwd = st.text_input("Contraseña", type="password")
-            if st.form_submit_button("Ingresar al Sistema", use_container_width=True):
+            user = st.text_input("Usuario (admin)")
+            pwd = st.text_input("Contraseña (Admin1234)", type="password")
+            if st.form_submit_button("Ingresar", use_container_width=True):
                 user_data = service.login(user, pwd)
                 if user_data:
                     st.session_state.auth = True
                     st.session_state.user = user_data
-                    st.toast(f"Bienvenido, {user_data['username']}", icon="✅")
                     st.rerun()
                 else:
                     st.error("Credenciales incorrectas.")
         st.markdown("</div>", unsafe_allow_html=True)
     st.stop()
 
-# --- APP PRINCIPAL (Autenticado) ---
+# --- APP PRINCIPAL ---
 with st.sidebar:
     st.image("https://cdn-icons-png.flaticon.com/512/2933/2933942.png", width=80)
     st.markdown(f"### 👤 {st.session_state.user['username'].title()}")
     st.caption(f"Rol: {st.session_state.user['rol']}")
     st.markdown("---")
     
-    menu = st.radio("Navegación", ["📊 Dashboard", "📦 Catálogo", "🔄 Movimientos", "📜 Historial"])
+    # Navegación controlada por estado para permitir botones
+    opciones_menu = ["📊 Dashboard", "📦 Catálogo", "🔄 Movimientos", "📜 Historial"]
+    menu_seleccionado = st.radio("Navegación", opciones_menu, index=opciones_menu.index(st.session_state.menu))
+    st.session_state.menu = menu_seleccionado
     
     st.markdown("---")
     if repo.nube: st.success("☁️ Conectado a MySQL Cloud")
@@ -284,17 +253,25 @@ with st.sidebar:
         st.session_state.user = None
         st.rerun()
 
-# --- VISTA: DASHBOARD (Business Intelligence) ---
-if menu == "📊 Dashboard":
+# --- VISTA: DASHBOARD ---
+if st.session_state.menu == "📊 Dashboard":
     st.title("Panel Ejecutivo")
-    st.markdown("Métricas en tiempo real del estado de la empresa.")
+    
+    # BOTÓN DE ACCIÓN RÁPIDA (Solución al problema)
+    col_t1, col_t2 = st.columns([3, 1])
+    with col_t1:
+        st.markdown("Métricas en tiempo real del estado de la empresa.")
+    with col_t2:
+        if st.button("➕ Agregar Producto", use_container_width=True, type="primary"):
+            st.session_state.menu = "📦 Catálogo"
+            st.rerun() # Redirige automáticamente a la pestaña de catálogo
+            
     st.markdown("---")
     
     productos = service.listar_productos()
     if not productos:
-        st.info("El inventario está vacío. Vaya a 'Catálogo' para agregar productos.")
+        st.info("El inventario está vacío. Haz clic en el botón de arriba para agregar tu primer producto.")
     else:
-        # Tarjetas KPI
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Total Equipos", len(productos))
         c2.metric("Unidades en Almacén", sum(p.stock for p in productos))
@@ -304,8 +281,6 @@ if menu == "📊 Dashboard":
         c4.metric("Alertas de Stock", len(alertas), delta="Revisar" if alertas else "OK", delta_color="inverse")
         
         st.markdown("---")
-        
-        # Gráfico y Alertas
         col_graph, col_alert = st.columns([2, 1])
         
         with col_graph:
@@ -317,12 +292,12 @@ if menu == "📊 Dashboard":
             st.subheader("⚠️ Reposición Requerida")
             if alertas:
                 for p in alertas:
-                    st.error(f"**{p.nombre}**: Quedan {p.stock} (Mínimo: {p.stock_minimo})")
+                    st.error(f"**{p.nombre}**: Quedan {p.stock}")
             else:
                 st.success("Todos los niveles de stock son óptimos.")
 
-# --- VISTA: CATÁLOGO (Con Descarga Excel) ---
-elif menu == "📦 Catálogo":
+# --- VISTA: CATÁLOGO ---
+elif st.session_state.menu == "📦 Catálogo":
     st.title("Catálogo de Equipos")
     
     tab1, tab2 = st.tabs(["Ver Inventario", "➕ Registrar Producto"])
@@ -332,40 +307,34 @@ elif menu == "📦 Catálogo":
         if productos:
             df = pd.DataFrame([{"ID": p.id, "Equipo": p.nombre, "Precio (S/)": p.precio, "Stock": p.stock, "Mínimo": p.stock_minimo, "Estado": "⚠️ Reponer" if p.necesita_reposicion() else "✅ OK"} for p in productos])
             
-            # Generar archivo Excel (CSV)
             csv = df.to_csv(index=False).encode('utf-8')
-            st.download_button(
-                label="📥 Descargar Reporte (Excel/CSV)",
-                data=csv,
-                file_name=f"inventario_techfyre_{datetime.now().strftime('%Y%m%d')}.csv",
-                mime="text/csv",
-                use_container_width=True
-            )
+            st.download_button("📥 Descargar Reporte (Excel/CSV)", data=csv, file_name=f"inventario_{datetime.now().strftime('%Y%m%d')}.csv", mime="text/csv")
             
             st.dataframe(df.style.applymap(lambda x: 'color: #F38BA8; font-weight: bold' if x == '⚠️ Reponer' else 'color: #A6E3A1', subset=['Estado']), use_container_width=True, hide_index=True)
     
     with tab2:
         if st.session_state.user['rol'] != "Administrador":
-            st.warning("Permisos insuficientes. Solo Administradores pueden registrar.")
+            st.warning("Solo Administradores pueden registrar productos.")
         else:
             with st.form("form_prod"):
                 col1, col2 = st.columns(2)
                 nom = col1.text_input("Nombre del Equipo")
                 pre = col2.number_input("Precio (S/)", min_value=0.0)
                 stk = col1.number_input("Stock Inicial", min_value=0)
-                mini = col2.number_input("Stock Mínimo (Alerta)", min_value=1, value=5)
+                mini = col2.number_input("Stock Mínimo", min_value=1, value=5)
                 
-                if st.form_submit_button("Guardar en Base de Datos"):
+                if st.form_submit_button("Guardar en Base de Datos", use_container_width=True, type="primary"):
                     try:
                         service.crear_producto(nom, pre, stk, mini)
                         st.toast("Producto registrado", icon="📦")
-                        st.success("Producto añadido correctamente al catálogo.")
+                        st.success("Producto añadido correctamente. Ya puedes verlo en 'Ver Inventario'.")
+                        st.session_state.menu = "📦 Catálogo" # Mantener en la misma vista
                         st.rerun()
                     except Exception as e:
                         st.error(f"Error: {e}")
 
 # --- VISTA: MOVIMIENTOS ---
-elif menu == "🔄 Movimientos":
+elif st.session_state.menu == "🔄 Movimientos":
     st.title("Gestión de Almacén")
     productos = service.listar_productos()
     
@@ -387,7 +356,7 @@ elif menu == "🔄 Movimientos":
                         p, alerta = service.registrar_movimiento(opciones[prod], tipo, cant, motivo)
                         st.toast(f"{tipo} registrada", icon="✅")
                         st.success(f"Operación exitosa. Nuevo stock: {p.stock}")
-                        if alerta: st.warning("⚠️ Alerta: Stock por debajo del mínimo.")
+                        if alerta: st.warning("⚠️ Alerta: Stock bajo mínimo.")
                     except Exception as e:
                         st.error(f"❌ Error: {e}")
 
@@ -395,13 +364,11 @@ elif menu == "🔄 Movimientos":
         with tab_out: form_movimiento("SALIDA", "📤")
 
 # --- VISTA: HISTORIAL ---
-elif menu == "📜 Historial":
+elif st.session_state.menu == "📜 Historial":
     st.title("Auditoría de Movimientos")
-    st.markdown("Registro histórico de entradas y salidas.")
-    
     historial = service.obtener_historial()
     if historial:
         df_hist = pd.DataFrame(historial, columns=["Fecha", "Producto", "Tipo", "Cantidad", "Motivo"])
         st.dataframe(df_hist, use_container_width=True, hide_index=True)
     else:
-        st.info("Aún no hay movimientos registrados en el sistema.")
+        st.info("Aún no hay movimientos.")
